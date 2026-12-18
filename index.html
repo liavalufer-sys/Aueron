@@ -385,6 +385,17 @@
   .bm-node.done .bm-count{fill:#1b1507}
   .bm-rootlabel{fill:var(--gold-bright);font:500 11px 'Cormorant Garamond',serif;letter-spacing:.14em;text-anchor:middle;dominant-baseline:central;text-transform:uppercase;pointer-events:none}
   .bm-hint{position:absolute;left:0;right:0;bottom:14px;text-align:center;color:var(--ink-dim);font-family:'Cormorant Garamond',serif;font-style:italic;font-size:1.02rem;pointer-events:none;padding:0 14px}
+  .bm-chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+  .chip{background:transparent;border:1px solid var(--line);color:var(--ink-dim);font-family:'Cormorant Garamond',serif;
+    font-size:.95rem;letter-spacing:.08em;padding:6px 15px;cursor:pointer;transition:.25s;border-radius:999px;white-space:nowrap}
+  .chip:hover{border-color:var(--line-strong);color:var(--ink)}
+  .chip.active{border-color:var(--gold);color:var(--gold-bright);background:rgba(198,167,94,.08);box-shadow:0 0 14px rgba(198,167,94,.18)}
+  .chip.dim{text-decoration:line-through;opacity:.55}
+  .bm-edge.dead{stroke:var(--ink-dim);opacity:.28}
+  .bm-node.crossed .bm-core{fill:#0c0b09;stroke:#3a3320}
+  .bm-node.crossed .bm-label{fill:var(--ink-dim);text-decoration:line-through;opacity:.55}
+  .bm-node.crossed .bm-count{fill:var(--ink-dim);opacity:.6}
+  .bm-strike{stroke:var(--rust);stroke-width:2.4;stroke-linecap:round;pointer-events:none}
   .big-panel{margin-top:18px;border:1px solid var(--line-strong);padding:18px 22px 16px;background:linear-gradient(180deg,rgba(198,167,94,.04),transparent)}
   .big-panel h3{font-family:'Cormorant Garamond',serif;font-weight:500;font-size:1.35rem;letter-spacing:.05em;color:var(--gold-bright);overflow-wrap:anywhere}
   .big-panel .crumbs{color:var(--ink-dim);font-size:.68rem;letter-spacing:.18em;text-transform:uppercase;margin-top:4px;overflow-wrap:anywhere}
@@ -535,7 +546,8 @@
   <section class="panel" data-panel="big">
     <div class="panel-inner" style="max-width:1000px">
       <h2 class="sec-h">Big Picture</h2>
-      <div class="sec-sub">Tap a node to open its branches</div>
+      <div class="sec-sub">One map per project — tap a node to open its branches</div>
+      <div class="bm-chips" id="bigChips"></div>
       <div class="map-wrap" id="bigWrap">
         <svg id="bigSvg" xmlns="http://www.w3.org/2000/svg" viewBox="-300 -220 600 440" preserveAspectRatio="xMidYMid meet" aria-label="Branching map of projects"></svg>
         <div class="bm-hint" id="bigHint"></div>
@@ -641,7 +653,7 @@
   function mkId(){ return Math.random().toString(36).slice(2,9); }
   function toNode(p){
     var kids=p.kids||p.tasks||[];
-    return {id:p.id||mkId(), text:(p.text!=null?p.text:(p.name||"")), done:!!p.done, kids:kids.map(toNode)};
+    return {id:p.id||mkId(), text:(p.text!=null?p.text:(p.name||"")), done:!!p.done, crossed:!!p.crossed, kids:kids.map(toNode)};
   }
   function normalize(s){
     s=s||{};
@@ -1084,11 +1096,18 @@
   // ---------- Big Picture (branching map: arms inside arms) ----------
   var BNS="http://www.w3.org/2000/svg";
   var bigSvg=document.getElementById("bigSvg"), bigPanel=document.getElementById("bigPanel"), bigHint=document.getElementById("bigHint");
-  var openSet={}, selId="root", renaming=false, bigFocus=false;
+  var openSet={}, selId="root", focusId="root", renaming=false, bigFocus=false;
   var bmPrev={}, bmAnim=0, bmView={x:-300,y:-220,w:600,h:440};
   var RAD_BASE=[0,130,228,318,402,482], NR=[38,25,18,14,11,10];
   function sv(tag,attrs,parent){ var e=document.createElementNS(BNS,tag); for(var k in attrs) e.setAttribute(k,attrs[k]); if(parent) parent.appendChild(e); return e; }
-  function rootNode(){ return {id:"root",text:"Big Picture",done:false,kids:state.projects}; }
+  function rootNode(){
+    if(focusId!=="root"){
+      var fp=null; state.projects.some(function(p){ if(p.id===focusId){fp=p;return true;} return false; });
+      if(fp) return {id:"root",text:fp.text,done:fp.done,crossed:fp.crossed,kids:fp.kids,focused:true};
+      focusId="root";
+    }
+    return {id:"root",text:"Big Picture",done:false,crossed:false,kids:state.projects};
+  }
   function findNode(id){
     if(id==="root") return {node:rootNode(),list:null,parent:null,path:[]};
     var res=null;
@@ -1102,6 +1121,7 @@
     if(res) res.path=res.path; return res;
   }
   function leafStats(n){
+    if(n.crossed) return {d:0,t:0};
     if(!n.kids.length) return {d:n.done?1:0,t:1};
     var d=0,t=0; n.kids.forEach(function(k){var q=leafStats(k);d+=q.d;t+=q.t;}); return {d:d,t:t};
   }
@@ -1115,12 +1135,12 @@
       var base=d<RAD_BASE.length?RAD_BASE[d]:RAD_BASE[RAD_BASE.length-1]+(d-RAD_BASE.length+1)*80;
       return Math.max(base,(cnt[d]||0)*54/(2*Math.PI));
     }
-    (function assign(n,a0,a1,d,parent){
-      var ang=(a0+a1)/2, r=radius(d);
-      items.push({id:n.id,node:n,x:r*Math.cos(ang),y:r*Math.sin(ang),ang:ang,depth:d,parent:parent});
+    (function assign(n,a0,a1,d,parent,pd){
+      var ang=(a0+a1)/2, r=radius(d), dead=pd||!!n.crossed;
+      items.push({id:n.id,node:n,x:r*Math.cos(ang),y:r*Math.sin(ang),ang:ang,depth:d,parent:parent,dead:dead});
       var k=vis(n), a=a0;
-      k.forEach(function(c){ var w=(a1-a0)*L[c.id]/L[n.id]; assign(c,a,a+w,d+1,n.id); a+=w; });
-    })(root,-Math.PI/2,-Math.PI/2+Math.PI*2,0,null);
+      k.forEach(function(c){ var w=(a1-a0)*L[c.id]/L[n.id]; assign(c,a,a+w,d+1,n.id,dead); a+=w; });
+    })(root,-Math.PI/2,-Math.PI/2+Math.PI*2,0,null,false);
     return items;
   }
   function computeView(items){
@@ -1163,9 +1183,9 @@
       it.sx=pp?pp.x:0; it.sy=pp?pp.y:0;
       if(!it.isNew){ it.sx=prev[it.id].x; it.sy=prev[it.id].y; }
       if(it.parent){
-        it.edge=sv("path",{class:"bm-edge","stroke-width":Math.max(1.2,3.4-it.depth*.6).toFixed(1),pathLength:"1"},edgesG);
+        it.edge=sv("path",{class:"bm-edge"+(it.dead?" dead":""),"stroke-width":Math.max(1.2,3.4-it.depth*.6).toFixed(1),pathLength:"1"},edgesG);
       }
-      var g=sv("g",{class:"bm-node"+(it.node.done?" done":"")+(it.id===selId?" sel":"")+(it.id==="root"?" root":"")},nodesG);
+      var g=sv("g",{class:"bm-node"+(it.node.done?" done":"")+(it.dead?" crossed":"")+(it.id===selId?" sel":"")+(it.id==="root"?" root":"")},nodesG);
       var inn=sv("g",{},g);
       sv("circle",{r:R+10,fill:"transparent"},inn);
       sv("circle",{class:"bm-halo",r:R+7},inn);
@@ -1173,11 +1193,18 @@
       if(nk&&it.id!=="root"){
         var rr=R+4, circ=2*Math.PI*rr, st=leafStats(it.node);
         sv("circle",{class:"bm-ringbg",r:rr},inn);
-        sv("circle",{class:"bm-ring",r:rr,transform:"rotate(-90)","stroke-dasharray":circ.toFixed(2),"stroke-dashoffset":(circ*(1-st.d/st.t)).toFixed(2)},inn);
+        sv("circle",{class:"bm-ring",r:rr,transform:"rotate(-90)","stroke-dasharray":circ.toFixed(2),"stroke-dashoffset":(circ*(1-(st.t?st.d/st.t:0))).toFixed(2)},inn);
       }
       sv("circle",{class:"bm-core",r:R},inn);
+      if(it.node.crossed){ var q=R*.72; sv("line",{class:"bm-strike",x1:-q,y1:q,x2:q,y2:-q},inn); }
       if(it.id==="root"){
-        var rl=sv("text",{class:"bm-rootlabel"},inn); rl.textContent=it.node.kids.length?"Big":"Big Picture"; if(it.node.kids.length){ var r2=sv("text",{class:"bm-rootlabel",y:"13"},inn); r2.textContent="Picture"; rl.setAttribute("y","-1"); r2.setAttribute("y","12"); }
+        if(it.node.focused){
+          var fl=sv("text",{class:"bm-rootlabel",style:"text-transform:none;letter-spacing:.04em;unicode-bidi:plaintext"},inn); fl.textContent=trunc(it.node.text,11);
+        } else {
+          var rl=sv("text",{class:"bm-rootlabel"},inn);
+          if(it.node.kids.length){ rl.textContent="Big"; rl.setAttribute("y","-7"); var r2=sv("text",{class:"bm-rootlabel",y:"7"},inn); r2.textContent="Picture"; }
+          else rl.textContent="Big Picture";
+        }
       } else {
         if(nk){ var c=sv("text",{class:"bm-count"},inn); c.textContent=openSet[it.id]?"–":String(nk); }
         else if(it.node.done){ var ck=sv("text",{class:"bm-count"},inn); ck.textContent="✓"; }
@@ -1198,7 +1225,7 @@
       gh.edge=sv("path",{class:"bm-edge ghost","stroke-width":"1.6"},edgesG);
       gh.el=sv("circle",{r:gh.R,fill:"#14120d",stroke:"#8a6d2f","stroke-width":"1.5"},nodesG);
     });
-    bigHint.textContent=state.projects.length?"":"Tap the centre, then name your first project.";
+    bigHint.textContent=focusId!=="root"?(rootNode().kids.length?"":"Add the first branch below."):(state.projects.length?"":"Name your first project below.");
     var t0=performance.now(), DUR=540, v0={x:bmView.x,y:bmView.y,w:bmView.w,h:bmView.h}, v1=computeView(items);
     function frame(now){
       var t=Math.min(1,(now-t0)/DUR), e=1-Math.pow(1-t,3);
@@ -1226,16 +1253,40 @@
     frame(t0);
     if(bmAnim===0&&!(performance.now()-t0>=DUR)) bmAnim=requestAnimationFrame(frame);
   }
+  function renderChips(){
+    var box=document.getElementById("bigChips"); box.innerHTML="";
+    function chip(label,active,dim,fn){
+      var b=document.createElement("button"); b.className="chip"+(active?" active":"")+(dim?" dim":"");
+      b.textContent=label; b.setAttribute("dir","auto"); b.onclick=fn; box.appendChild(b);
+    }
+    function go(id,focusInput){ focusId=id; selId="root"; renaming=false; bigFocus=!!focusInput; renderBig(true); renderBigPanel(); }
+    chip("All projects",focusId==="root",false,function(){ go("root"); });
+    state.projects.forEach(function(p){ chip(trunc(p.text,18),focusId===p.id,p.crossed,function(){ go(p.id); }); });
+    chip("+ New project",false,false,function(){ go("root",true); });
+  }
   function renderBigPanel(){
-    var f=findNode(selId); if(!f){ selId="root"; f=findNode("root"); }
-    var n=f.node, isRoot=selId==="root";
+    renderChips();
+    if(focusId!=="root"&&!findNode(focusId)) focusId="root";
+    var focusP=focusId!=="root"?findNode(focusId):null;
+    var f=(selId==="root"&&focusP)?focusP:findNode(selId);
+    if(!f){ selId="root"; f=focusP||findNode("root"); }
+    var n=f.node, overview=(selId==="root"&&!focusP), projRoot=(selId==="root"&&!!focusP);
     bigPanel.innerHTML="";
-    var h=document.createElement("h3"); h.textContent=isRoot?"Big Picture":n.text; h.setAttribute("dir","auto"); bigPanel.appendChild(h);
+    var h=document.createElement("h3"); h.textContent=overview?"All projects":n.text; h.setAttribute("dir","auto");
+    if(n.crossed){ h.style.textDecoration="line-through"; h.style.opacity=".6"; }
+    bigPanel.appendChild(h);
     var cr=document.createElement("div"); cr.className="crumbs"; cr.setAttribute("dir","auto");
-    if(isRoot) cr.textContent=state.projects.length+" project"+(state.projects.length===1?"":"s");
-    else { var st=leafStats(n); cr.textContent=(f.path.length?f.path.join(" › ")+" · ":"")+(n.kids.length?(n.kids.length+" branch"+(n.kids.length===1?"":"es")+" · "+st.d+"/"+st.t+" done"):(n.done?"done":"open")); }
+    if(overview) cr.textContent=state.projects.length+" project"+(state.projects.length===1?"":"s");
+    else {
+      var st=leafStats(n), bits=[];
+      if(!projRoot&&f.path.length) bits.push(f.path.join(" › "));
+      if(projRoot) bits.push("project");
+      if(n.kids.length) bits.push(n.kids.length+" branch"+(n.kids.length===1?"":"es")+" · "+st.d+"/"+st.t+" done");
+      bits.push(n.crossed?"crossed out":(n.done?"done":"open"));
+      cr.textContent=bits.join(" · ");
+    }
     bigPanel.appendChild(cr);
-    if(renaming&&!isRoot){
+    if(renaming&&!overview){
       var rw=document.createElement("div"); rw.className="add";
       var ri=document.createElement("input"); ri.type="text"; ri.value=n.text; ri.maxLength=80; ri.setAttribute("dir","auto");
       var rs=document.createElement("button"); rs.className="btn"; rs.textContent="Save";
@@ -1248,29 +1299,35 @@
     } else {
       var add=document.createElement("div"); add.className="add";
       var inp=document.createElement("input"); inp.type="text"; inp.id="bigAdd"; inp.maxLength=80; inp.setAttribute("dir","auto");
-      inp.placeholder=isRoot?"Name a project — Job, Kids, Home…":"Add a branch to this node…";
-      var go=document.createElement("button"); go.className="btn"; go.textContent=isRoot?"Add project":"Add branch";
+      inp.placeholder=overview?"Name a new project — Job, Kids, Home…":(projRoot?"Add a branch to this project…":"Add a branch to this node…");
+      var go=document.createElement("button"); go.className="btn"; go.textContent=overview?"Add project":"Add branch";
       var doAdd=function(){
         var v=inp.value.trim(); if(!v) return;
-        var kid={id:mkId(),text:v,done:false,kids:[]};
-        if(isRoot) state.projects.push(kid); else { n.kids.push(kid); openSet[n.id]=true; }
+        var kid={id:mkId(),text:v,done:false,crossed:false,kids:[]};
+        if(overview){ state.projects.push(kid); }
+        else { n.kids.push(kid); openSet[n.id]=true; }
         bigFocus=true; save(); renderBig(); renderBigPanel();
       };
       inp.addEventListener("keydown",function(e){ if(e.key==="Enter")doAdd(); });
       go.onclick=doAdd; add.appendChild(inp); add.appendChild(go); bigPanel.appendChild(add);
       if(bigFocus){ bigFocus=false; inp.focus(); }
     }
-    if(!isRoot){
+    if(!overview){
       var act=document.createElement("div"); act.className="big-actions";
       function mk(label,cls,fn){ var b=document.createElement("button"); b.className="btn"+(cls?" "+cls:""); b.textContent=label; b.onclick=fn; act.appendChild(b); }
-      if(n.kids.length) mk(openSet[n.id]?"Close branches":"Open branches","",function(){ openSet[n.id]=!openSet[n.id]; renderBig(); renderBigPanel(); });
-      mk(n.done?"Reopen":"Mark done","",function(){ n.done=!n.done; save(); renderBig(); renderBigPanel(); });
+      var refresh=function(){ save(); renderBig(); renderBigPanel(); };
+      if(!projRoot&&n.kids.length) mk(openSet[n.id]?"Close branches":"Open branches","",function(){ openSet[n.id]=!openSet[n.id]; renderBig(); renderBigPanel(); });
+      if(!projRoot&&f.parent===null) mk("Focus project","",function(){ focusId=n.id; selId="root"; renderBig(true); renderBigPanel(); });
+      mk(n.done?"Reopen":"Mark done","",function(){ n.done=!n.done; if(n.done) n.crossed=false; refresh(); });
+      mk(n.crossed?"Restore":"Cross out","",function(){ n.crossed=!n.crossed; if(n.crossed) n.done=false; refresh(); });
       mk("Rename","",function(){ renaming=true; renderBigPanel(); });
-      mk("Delete","danger",function(){
+      mk(projRoot?"Delete project":"Delete","danger",function(){
         var c=countAll(n);
-        if(!confirm('Delete "'+n.text+'"'+(c?" and its "+c+" sub-branch"+(c===1?"":"es"):"")+"?")) return;
+        if(!confirm('Delete "'+n.text+'"'+(c?" and its "+c+" sub-branch"+(c===1?"":"es"):"")+"? This cannot be undone.")) return;
         var i=f.list.indexOf(n); if(i>-1) f.list.splice(i,1);
-        selId=f.parent?f.parent.id:"root"; save(); renderBig(); renderBigPanel();
+        if(projRoot){ focusId="root"; selId="root"; renderBig(true); }
+        else { selId=(f.parent&&f.parent.id!==focusId)?f.parent.id:"root"; }
+        save(); renderBig(); renderBigPanel();
       });
       bigPanel.appendChild(act);
     }
